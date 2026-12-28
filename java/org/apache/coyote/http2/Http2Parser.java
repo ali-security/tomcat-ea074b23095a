@@ -311,11 +311,19 @@ class Http2Parser {
         swallowPayload(streamId, FrameType.HEADERS.getId(), padLength, true, buffer);
 
         // Validate the headers so far
-        hpackDecoder.getStreamEmitterLock().lock();
         try {
-            hpackDecoder.getHeaderEmitter().validateHeaders();
-        } finally {
-            hpackDecoder.getStreamEmitterLock().unlock();
+            hpackDecoder.getStreamEmitterLock().lock();
+            try {
+                hpackDecoder.getHeaderEmitter().validateHeaders();
+            } finally {
+                hpackDecoder.getStreamEmitterLock().unlock();
+            }
+        } catch (StreamException se) {
+            // The block has been abandoned and any undecoded bytes left in the buffer
+            // would be decoded as part of the next header block on this connection.
+            // Force clearing of the buffer, as readRstFrame() does.
+            afterHeadersCompleteCleanUp(true);
+            throw se;
         }
 
         if (Flags.isEndOfHeaders(flags)) {
@@ -485,11 +493,22 @@ class Http2Parser {
         readHeaderPayload(streamId, payloadSize, buffer);
 
         // Validate the headers so far
-        hpackDecoder.getStreamEmitterLock().lock();
         try {
-            hpackDecoder.getHeaderEmitter().validateHeaders();
-        } finally {
-            hpackDecoder.getStreamEmitterLock().unlock();
+            hpackDecoder.getStreamEmitterLock().lock();
+            try {
+                hpackDecoder.getHeaderEmitter().validateHeaders();
+            } finally {
+                hpackDecoder.getStreamEmitterLock().unlock();
+            }
+        } catch (StreamException se) {
+            if (endOfHeaders) {
+                // As readHeadersFrame(): force clearing of the buffer so that any undecoded
+                // bytes left by the abandoned block cannot leak into the next header block on
+                // this connection.
+                headersCurrentStream = -1;
+                afterHeadersCompleteCleanUp(true);
+            }
+            throw se;
         }
 
         if (endOfHeaders) {
@@ -580,8 +599,6 @@ class Http2Parser {
             } catch (HpackException hpe) {
                 throw new ConnectionException(sm.getString("http2Parser.processFrameHeaders.decodingFailed"),
                         Http2Error.COMPRESSION_ERROR, hpe);
-            } catch (IllegalArgumentException iae) {
-                throw new StreamException("Invalid headers", Http2Error.PROTOCOL_ERROR, streamId, iae);
             }
 
             // switches to write mode
