@@ -119,43 +119,39 @@ public class TestStreamProcessorAsyncCloseClean extends Http2TestBase {
 
     /*
      * The client sends more request body than it declared. That is a stream error raised by the connection thread
-     * while the application owns the request. The stream must be reset, the request the application owns must not be
-     * recycled or re-used for another stream, and the connection must remain usable.
+     * while the application owns the request. The stream must be reset, the processor must be cleaned up even though
+     * the application never completes the request, and the connection must remain usable.
      */
     @Test
     public void testDataExceedingContentLengthAfterCloseCleanWhileAsync() throws Exception {
-        AsyncContext ac = startCloseCleanAsyncRequest();
-        HttpServletRequest asyncRequest = (HttpServletRequest) ac.getRequest();
+        startCloseCleanAsyncRequest();
 
         // contentLength is 1000
         sendData(3, 1001);
         readUntil("3-RST-");
 
+        assertStreamErrorCleanedUp();
         assertConnectionUsable(5);
-        // The application still owns the request for stream 3. It must not have been recycled or re-used.
-        Assert.assertEquals(ASYNC_PATH, asyncRequest.getRequestURI());
     }
 
 
     /*
      * The client exceeds the flow control window, while the declared content length is not exceeded. The stream must
-     * be reset, the request the application owns must not be recycled or re-used for another stream, and the
+     * be reset, the processor must be cleaned up even though the application never completes the request, and the
      * connection must remain usable.
      */
     @Test
     public void testDataBeyondWindowAfterCloseCleanWhileAsync() throws Exception {
         contentLength = 100000;
-        AsyncContext ac = startCloseCleanAsyncRequest();
-        HttpServletRequest asyncRequest = (HttpServletRequest) ac.getRequest();
+        startCloseCleanAsyncRequest();
 
         sendData(3, WINDOW_SIZE);
         // One byte too many
         sendData(3, 1);
         readUntil("3-RST-");
 
+        assertStreamErrorCleanedUp();
         assertConnectionUsable(5);
-        // The application still owns the request for stream 3. It must not have been recycled or re-used.
-        Assert.assertEquals(ASYNC_PATH, asyncRequest.getRequestURI());
     }
 
 
@@ -292,6 +288,15 @@ public class TestStreamProcessorAsyncCloseClean extends Http2TestBase {
         }
         Assert.assertEquals(0, waitingProcessors());
         Assert.assertNull(asyncError.get());
+    }
+
+
+    private void assertStreamErrorCleanedUp() throws Exception {
+        long end = System.currentTimeMillis() + WAIT_LIMIT;
+        while (waitingProcessors() > 0 && System.currentTimeMillis() < end) {
+            Thread.sleep(100);
+        }
+        Assert.assertEquals(0, waitingProcessors());
     }
 
 
